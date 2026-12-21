@@ -161,3 +161,38 @@ def test_chained_comparison_evaluates_the_middle_operand_once(tmp_path):
     res = subprocess.run(["node", str(mod)], capture_output=True, text=True, timeout=60)
     assert res.returncode == 0, res.stderr
     assert json.loads(res.stdout) == cases
+
+
+# --- nonlocal ---------------------------------------------------------------------------------------
+
+NONLOCAL = '''
+def run():
+    total = 0
+    seen = []
+    def add(x):
+        nonlocal total
+        total += x
+        seen.append(x)
+        local_only = x * 2          # still a variable of add()
+        return local_only
+    last = add(2) + add(3)
+    return [total, seen, last]
+'''
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_nonlocal_assigns_to_the_enclosing_functions_variable(tmp_path):
+    """``nonlocal`` was ignored: the inner function got its own ``let total``, so the outer one never
+    changed (and ``total += x`` started from undefined)."""
+    ctx = ModuleContext("<test>")
+    js = Translator(ctx).function(ast.parse(NONLOCAL).body[0], ctx.module_scope())
+    assert js.count("let total") + js.count(", total") == 1, js       # declared once, in run()
+    assert "let local_only" in js
+    mod = tmp_path / "nonlocal.mjs"
+    mod.write_text(f"import {{ py as $py }} from {json.dumps(RUNTIME.as_uri())};\n{js}\n"
+                   "console.log(JSON.stringify(run()));")
+    res = subprocess.run(["node", str(mod)], capture_output=True, text=True, timeout=60)
+    assert res.returncode == 0, res.stderr
+    scope = {}
+    exec(NONLOCAL, scope)  # noqa: S102 - fixed test source
+    assert json.loads(res.stdout) == scope["run"]() == [5, [2, 3], 10]

@@ -1205,11 +1205,16 @@ def _is_ui_placeholder(node):
 
 
 def _local_names(fn):
-    """Names a function assigns (excluding nested function/lambda/comprehension scopes)."""
+    """Names a function assigns (excluding nested function/lambda/comprehension scopes, and names it
+    declares ``nonlocal``: those belong to the enclosing function, so they get no ``let`` here)."""
     out = set()
+    outer = set()
 
     def visit(node):
         for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.Nonlocal):
+                outer.update(child.names)
+                continue
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 out.add(child.name)
                 continue
@@ -1229,7 +1234,7 @@ def _local_names(fn):
             continue
         tmp = ast.Module(body=[stmt], type_ignores=[])
         visit(tmp)
-    return out
+    return out - outer
 
 
 def mark_async_handlers(handlers, scope):

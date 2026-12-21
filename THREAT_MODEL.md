@@ -100,7 +100,7 @@ load balancer in front.
 | | Threat | Mitigation | Proof |
 |---|---|---|---|
 | S | Another site opens the page's WebSocket with the visitor's cookies | Only the site's own `Origin` (or `PYWEB_ALLOWED_ORIGINS`) may connect | `test_net.py::test_cross_site_sockets_are_refused` |
-| I | Reading a channel or live query without permission | Feeds and live query specs are HMAC-signed tokens, made by the server after its own checks, and expire | `test_realtime_transport.py::test_feeds_are_signed_and_expire`, `test_realtime_transport.py::test_events_and_poll_reject_missing_or_forged_feeds`, `test_livedata.py::test_specs_are_signed` |
+| I | Reading a channel or live query without permission | Feeds and live query specs are HMAC-signed tokens, made by the server after its own checks, and expire (a day after the page was rendered); a spec is only accepted together with the feed of its own query | `test_realtime_transport.py::test_feeds_are_signed_and_expire`, `test_realtime_transport.py::test_events_and_poll_reject_missing_or_forged_feeds`, `test_livedata.py::test_specs_are_signed`, `test_livedata.py::test_specs_expire`, `test_livedata.py::test_a_spec_is_only_taken_with_its_own_feed` |
 | S | A signed-out session keeps receiving updates | Sockets close when their session is revoked | `test_net.py::test_revoked_sessions_lose_their_socket` |
 | D | Many sockets from one client, or a slow reader | 20 live connections per address; slow sockets get one resync instead of a growing backlog | `test_net.py::test_a_lagging_live_query_gets_one_resync_instead_of_a_backlog` |
 

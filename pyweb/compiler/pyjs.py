@@ -196,6 +196,13 @@ class _Fn:
         self.is_async = False
 
 
+def _repeatable(node):
+    """True when evaluating ``node`` twice cannot differ from evaluating it once (a name or a literal)."""
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        node = node.operand
+    return isinstance(node, (ast.Name, ast.Constant))
+
+
 class Translator:
     def __init__(self, ctx: ModuleContext):
         self.ctx = ctx
@@ -411,16 +418,39 @@ class Translator:
         return out
 
     def x_Compare(self, node, scope):
-        parts = []
-        left = node.left
-        for op, right in zip(node.ops, node.comparators):
-            parts.append(self.compare(op, left, right, scope))
-            left = right
-        return parts[0] if len(parts) == 1 else "(" + " && ".join(parts) + ")"
+        if len(node.ops) == 1:
+            return self.compare(node.ops[0], node.left, node.comparators[0], scope)
+        # A chain (``a < b < c``) uses each middle operand twice, and Python evaluates it once. A name or
+        # a literal can be repeated; anything else (a call, a server call, ``random()``) is kept in a
+        # parameter of an arrow function, assigned where Python evaluates it: order and short-circuit hold.
+        self.fn_stack.append(_Fn(self.fn_stack[-1].name if self.fn_stack else "<expr>"))
+        try:
+            parts, temps = [], []
+            left, left_js = node.left, self.expr(node.left, scope)
+            for i, (op, right) in enumerate(zip(node.ops, node.comparators)):
+                right_js = self.expr(right, scope)
+                again = right_js
+                if i < len(node.ops) - 1 and not _repeatable(right):
+                    again = self.tmp()
+                    temps.append(again)
+                    right_js = f"({again} = {right_js})"
+                parts.append(self.compare(op, left, right, scope, left_js, right_js))
+                left, left_js = right, again
+        finally:
+            fn = self.fn_stack.pop()
+        js = "(" + " && ".join(parts) + ")"
+        if not temps:
+            if fn.is_async:
+                self.mark_async()
+            return js
+        if fn.is_async:      # an operand awaits (a server call): the arrow has to be async too
+            self.mark_async()
+            return f"(await (async ({', '.join(temps)}) => {js})())"
+        return f"(({', '.join(temps)}) => {js})()"
 
-    def compare(self, op, lnode, rnode, scope):
-        a = self.expr(lnode, scope)
-        b = self.expr(rnode, scope)
+    def compare(self, op, lnode, rnode, scope, a=None, b=None):
+        a = self.expr(lnode, scope) if a is None else a
+        b = self.expr(rnode, scope) if b is None else b
         none_l = isinstance(lnode, ast.Constant) and lnode.value is None
         none_r = isinstance(rnode, ast.Constant) and rnode.value is None
         if isinstance(op, (ast.Is, ast.IsNot)):

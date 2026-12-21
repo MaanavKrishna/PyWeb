@@ -124,3 +124,40 @@ def test_unsupported_constructs_are_compile_errors(src, msg):
     with pytest.raises(CompileError) as e:
         translate(src)
     assert msg in str(e.value)
+
+
+# --- chained comparisons: Python evaluates each operand once ---------------------------------------
+
+def test_chained_comparison_repeats_only_names_and_literals():
+    assert translate("1 < n < 10") == "((1 < n) && (n < 10))"            # a name: no helper needed
+    js = translate("1 < len(xs) < 10")
+    assert js.count("$py.len(xs)") == 1, js                               # a call: written (and run) once
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_chained_comparison_evaluates_the_middle_operand_once(tmp_path):
+    """``lo < f() < hi`` used to call ``f`` twice: a random number compared against two bounds was two
+    different numbers, and a server call in the middle ran twice."""
+    ctx = ModuleContext("<test>")
+    scope = ctx.module_scope().child({k: CONST for k in ("tick", "calls", "boom")})
+
+    def tr(expr):
+        return Translator(ctx).expr(ast.parse(expr, mode="eval").body, scope)
+
+    cases = {
+        "0 < tick() < 2": [True, 1],                     # tick() returns 1, 2, 3, ...: once → 1, inside (0, 2)
+        "0 < tick() < tick() < 3": [True, 2],            # 1 < 2 < 3: two calls, not three
+        "5 < tick() < boom()": [False, 1],               # short-circuit: the right side never runs
+        "0 < tick() <= 1 < tick() in [2]": [True, 2],    # mixed operators, the second middle is a literal
+    }
+    lines = [f"import {{ py as $py }} from {json.dumps(RUNTIME.as_uri())};",
+             "let calls = 0; const tick = () => ++calls; const boom = () => { throw new Error('evaluated'); };",
+             "const out = {};"]
+    for expr in cases:
+        lines.append(f"calls = 0; out[{json.dumps(expr)}] = [{tr(expr)}, calls];")
+    lines.append("console.log(JSON.stringify(out));")
+    mod = tmp_path / "chain.mjs"
+    mod.write_text("\n".join(lines))
+    res = subprocess.run(["node", str(mod)], capture_output=True, text=True, timeout=60)
+    assert res.returncode == 0, res.stderr
+    assert json.loads(res.stdout) == cases

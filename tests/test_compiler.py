@@ -34,6 +34,16 @@ def test_server_call_from_handler_becomes_awaited_rpc():
     assert out["pages"]["H"]["placement"]["go"][0] == "browser"
 
 
+def test_server_call_in_a_chained_comparison_is_sent_once():
+    src = ("from pyweb import App, server\napp = App()\n@server\ndef stock(item: str) -> int:\n"
+           "    return 3\n@app.page('/')\ndef H():\n    ok = False\n"
+           "    def check():\n        ok = 0 < stock('pen') < 10\n    <button onclick={check}>{ok}</button>\n")
+    js = compile_source(src, filename="app.pyweb")["pages"]["H"]["js"]
+    assert js.count('$rpc("stock"') == 1, js          # it was written, and so sent, twice
+    assert "async function check()" in js
+    assert "(await (async ($t" in js                    # the value is kept by an async arrow, awaited
+
+
 def test_server_only_names_cannot_reach_the_browser():
     import pytest
     from pyweb.compiler.errors import CompileError

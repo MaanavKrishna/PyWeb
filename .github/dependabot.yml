@@ -4,6 +4,12 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      # init and analyze are one action and must be the same version: a pull request that
+      # moves only one of them fails the CodeQL workflow.
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"
   - package-ecosystem: npm
     directory: /editors/vscode
     schedule:

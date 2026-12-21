@@ -35,6 +35,8 @@ SECRET_NAME = re.compile(r"(?i)(secret|passw(?:or)?d|api_?key|access_?key|token|
 ASSIGN = re.compile(r"""(?P<name>[A-Za-z_][\w.]*)\s*(?::[^=]+)?=\s*(?P<q>["'])(?P<value>[^"'\s]{16,})(?P=q)""")
 PLACEHOLDER = re.compile(r"(?i)(example|changeme|change-me|your[-_]|xxxx|placeholder|dummy|test|fake|<|\$\{|\{\{)")
 ALLOW = "pyweb: allow-secret"
+#: ``scheme://user:password@host``: a database or service address with its password in it.
+URL_PASSWORD = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@]+:[^\s/@]+@")
 EXTENSIONS = (".pyweb", ".py", ".toml", ".yaml", ".yml", ".json", ".cfg", ".ini", ".js", ".ts")
 
 
@@ -76,6 +78,29 @@ def scan_text(text, filename="<source>"):
                             "message": f"{name} is set to what looks like a real credential ({_mask(value)}): "
                                        "read it from the environment instead (os.environ[...])"})
     return out
+
+
+def credential_in(value):
+    """What kind of credential a literal value holds (``"Stripe key"``, ``"address with a password in
+    it"``, ...), or None. Looks inside lists, tuples, sets and dicts. The compiler uses it to keep such
+    values out of the page's HTML and JavaScript, whatever the variable is called."""
+    stack = [value]
+    while stack:
+        v = stack.pop()
+        if isinstance(v, bytes):
+            v = v.decode("utf-8", "replace")
+        if isinstance(v, str):
+            for label, pattern in PATTERNS:
+                if pattern.search(v):
+                    return label
+            if URL_PASSWORD.search(v):
+                return "address with a password in it"
+        elif isinstance(v, dict):
+            stack.extend(v.keys())
+            stack.extend(v.values())
+        elif isinstance(v, (list, tuple, set, frozenset)):
+            stack.extend(v)
+    return None
 
 
 def scan_app(app_file):

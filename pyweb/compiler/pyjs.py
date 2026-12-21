@@ -21,6 +21,7 @@ from __future__ import annotations
 import ast
 import json
 import math
+import re
 
 from .errors import CompileError
 
@@ -196,6 +197,25 @@ class _Fn:
         self.is_async = False
 
 
+#: Names that say "this is a credential" (page variables and module constants read by browser code).
+SECRET_NAME = re.compile(r"(?i)(secret|password|passwd|api_?key|token|private_?key|credential)")
+
+
+def secret_reason(name, value):
+    """Why a literal value mustn't reach the browser (text for an error message), or None.
+
+    The value itself decides first (a key in a known format, an address with a password in it), so a
+    plain name such as ``DATABASE_URL`` doesn't hide it; then the name does, for text values.
+    """
+    from ..secret_scan import credential_in
+    found = credential_in(value)
+    if found:
+        return f"holds what looks like a credential ({found})"
+    if SECRET_NAME.search(name) and isinstance(value, (str, bytes)) and value:
+        return "is named like a secret"
+    return None
+
+
 def _repeatable(node):
     """True when evaluating ``node`` twice cannot differ from evaluating it once (a name or a literal)."""
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
@@ -234,6 +254,10 @@ class Translator:
         if kind in (VALUE, CONST, HANDLER):
             return js
         if kind == MODCONST:
+            why = secret_reason(name, self.ctx.modconsts.get(name))
+            if why:           # the constant's value would be written into the page's JavaScript
+                raise self.error(node, f"module constant {name!r} would be sent to the browser (browser code "
+                                       f"reads it here), and it {why}. Keep secrets inside @server functions")
             self.ctx.used_consts.add(name)
             return js
         if kind == HELPER:

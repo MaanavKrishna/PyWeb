@@ -232,17 +232,25 @@ class Registry:
             raise PackageError(f"no version of {name} matches {rng!r} (latest is {tags.get('latest')})")
         return version, doc["versions"][version]
 
-    def tarball(self, meta):
+    def tarball(self, meta, locked=""):
+        """The package's files and its checksum. ``locked`` is the checksum pyweb.lock recorded for this
+        version (if any): the download has to match it too, whatever the registry says today."""
         dist = meta.get("dist", {})
+        what = f"{meta.get('name')}@{meta.get('version')}"
         data = self._get(dist["tarball"])
-        integrity = dist.get("integrity", "")
-        if integrity.startswith("sha512-"):
-            got = "sha512-" + base64.b64encode(hashlib.sha512(data).digest()).decode()
-            if got != integrity:
-                raise PackageError(f"checksum mismatch for {meta['name']}@{meta['version']}; refusing to install")
-        elif dist.get("shasum"):
-            if hashlib.sha1(data, usedforsecurity=False).hexdigest() != dist["shasum"]:  # noqa: S324 - npm's legacy checksum
-                raise PackageError(f"checksum mismatch for {meta['name']}@{meta['version']}; refusing to install")
+        integrity = dist.get("integrity") or ""
+        if not integrity and dist.get("shasum"):
+            integrity = "sha1-" + dist["shasum"]
+        checked = _matches(integrity, data)
+        if checked is None:
+            raise PackageError(f"the registry gave no checksum for {what}, so the download can't be verified; "
+                               "refusing to install")
+        if not checked:
+            raise PackageError(f"checksum mismatch for {what}; refusing to install")
+        if locked and _matches(locked, data) is False:
+            raise PackageError(f"{what} is not the file pyweb.lock recorded: the registry now serves different "
+                               "contents for this version; refusing to install. If the change is expected, "
+                               f"remove the package and add it again (pyweb remove {meta.get('name')})")
         files = {}
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
             for member in tar.getmembers():
@@ -253,7 +261,31 @@ class Registry:
                 if path.startswith(("..", "/")):
                     continue
                 files[path] = tar.extractfile(member).read()
-        return files, integrity or ("sha1-" + dist.get("shasum", ""))
+        return files, integrity
+
+
+_DIGESTS = {"sha512": hashlib.sha512, "sha384": hashlib.sha384, "sha256": hashlib.sha256,
+            "sha1": lambda data: hashlib.sha1(data, usedforsecurity=False)}  # noqa: S324 - npm's legacy checksum
+
+
+def _matches(integrity, data):
+    """Check ``data`` against a checksum string: True or False, or None when the string holds no
+    checksum that can be checked (it is empty, or only names algorithms this code doesn't know).
+
+    The string is what the npm registry calls ``integrity`` (one or more ``algorithm-base64`` entries
+    separated by spaces; the strongest algorithm present decides), or ``sha1-<hex>`` for npm's older
+    ``shasum``.
+    """
+    entries = {}
+    for item in (integrity or "").split():
+        alg, _, digest = item.partition("-")
+        if alg in _DIGESTS and digest:
+            entries.setdefault(alg, []).append(digest.split("?")[0])
+    for alg in _DIGESTS:                      # strongest first
+        if alg in entries:
+            raw = _DIGESTS[alg](data)
+            return any(d in (base64.b64encode(raw.digest()).decode(), raw.hexdigest()) for d in entries[alg])
+    return None
 
 
 # ------------------------------------------------------------- resolution
@@ -461,9 +493,10 @@ def _is_esm(source):
 
 
 class _Install:
-    def __init__(self, registry, pinned=None):
+    def __init__(self, registry, pinned=None, locked=None):
         self.registry = registry
         self.pinned = pinned or {}   # name -> version from the existing lock
+        self.locked = locked or {}   # (name, version) -> checksum the existing lock recorded
         self.packages = {}   # name -> dict(version, integrity, files{path: text}, meta, deps, ranges)
         self.imports = {}    # bare specifier -> url
         self.order = []
@@ -482,7 +515,7 @@ class _Install:
             version, meta = pinned, self.registry.document(name)["versions"][pinned]
         else:
             version, meta = self.registry.resolve(name, rng)
-        files, integrity = self.registry.tarball(meta)
+        files, integrity = self.registry.tarball(meta, self.locked.get((name, version), ""))
         pkg = json.loads(files.get("package.json", b"{}"))
         pkg.setdefault("name", name)
         deps = {}
@@ -685,7 +718,8 @@ def install(app_dir, specs=(), *, registry=None, remove=()):
             entries[name].append(sub)
     new_specs = {split_specifier(split_spec(s)[0])[0] for s in specs}
     pinned = {n: p["version"] for n, p in lock.get("packages", {}).items() if n not in new_specs}
-    job = _Install(registry, pinned)
+    locked = {(n, p["version"]): p.get("integrity", "") for n, p in lock.get("packages", {}).items()}
+    job = _Install(registry, pinned, locked)
     for name, rng in direct.items():
         job.package(name, rng)
         for sub in entries[name]:

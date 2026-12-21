@@ -22,6 +22,7 @@ import ast
 import json
 import math
 import re
+import string
 
 from .errors import CompileError
 
@@ -57,6 +58,34 @@ PY_METHODS = frozenset({
     "isnumeric", "isalpha", "isalnum", "isspace", "isupper", "islower",
     "zfill", "ljust", "rjust", "center", "format",
 })
+
+#: Text methods written out where they are called (no runtime code): the JavaScript checks that the
+#: value is text first, so an object from JavaScript with a method of the same name keeps its own.
+INLINE_STR_METHODS = {
+    "partition": (1, "(($s, $p, $i = $s.indexOf($p)) => $i < 0 ? [$s, \"\", \"\"] : "
+                     "[$s.slice(0, $i), $p, $s.slice($i + $p.length)])"),
+    "rpartition": (1, "(($s, $p, $i = $s.lastIndexOf($p)) => $i < 0 ? [\"\", \"\", $s] : "
+                      "[$s.slice(0, $i), $p, $s.slice($i + $p.length)])"),
+    "removeprefix": (1, "(($s, $p) => $s.startsWith($p) ? $s.slice($p.length) : $s)"),
+    "removesuffix": (1, "(($s, $p) => $p && $s.endsWith($p) ? $s.slice(0, -$p.length) : $s)"),
+    "swapcase": (0, "(($s) => [...$s].map(($c) => $c === $c.toUpperCase() ? $c.toLowerCase() : "
+                    "$c.toUpperCase()).join(\"\"))"),
+}
+
+#: Python methods browser code doesn't have. Called on text, a list, a dict or a set they used to fail
+#: only when the code ran ("... is not a function"); now the compiler says so. (Names that JavaScript
+#: objects commonly have, such as ``encode`` or ``translate``, are not listed.)
+UNSUPPORTED_METHODS = frozenset({
+    "casefold", "rsplit", "rindex", "expandtabs", "isdecimal", "isidentifier", "istitle", "isprintable",
+    "isascii", "format_map", "popitem", "issubset", "issuperset", "isdisjoint", "symmetric_difference",
+    "intersection_update", "difference_update", "symmetric_difference_update",
+})
+
+#: Python's format-spec mini-language: [[fill]align][sign][z][#][0][width][grouping][.precision][type]
+_FORMAT_SPEC = re.compile(r"(?:(.)?([<>=^]))?([+\- ])?(z)?(#)?(0)?(\d+)?([,_])?(?:\.(\d+))?([bcdeEfFgGnosxX%])?", re.S)
+#: One conversion of %-formatting: %[(name)][flags][width][.precision]type
+_PERCENT = re.compile(r"%(?:\((\w*)\))?([-+ #0]*)(\*|\d+)?(?:\.(\*|\d*))?(.)", re.S)
+_INT_BASES = {"b": (2, "0b"), "o": (8, "0o"), "x": (16, "0x"), "X": (16, "0X")}
 
 #: Methods that mutate their receiver (→ copy-on-write on state).
 MUTATING = frozenset({
@@ -216,6 +245,22 @@ def secret_reason(name, value):
     return None
 
 
+def _int_const(node):
+    """The value of a whole-number literal (``7``, ``-7``), else None."""
+    sign = 1
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        node, sign = node.operand, -1
+    if isinstance(node, ast.Constant) and type(node.value) is int:
+        return sign * node.value
+    return None
+
+
+def _is_set(node):
+    """True for an expression that is a set as written: ``{1, 2}``, a set comprehension, ``set(...)``."""
+    return isinstance(node, (ast.Set, ast.SetComp)) or (
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("set", "frozenset"))
+
+
 def _repeatable(node):
     """True when evaluating ``node`` twice cannot differ from evaluating it once (a name or a literal)."""
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
@@ -343,9 +388,166 @@ class Translator:
             spec = v.format_spec
             if (isinstance(spec, ast.JoinedStr) and len(spec.values) == 1
                     and isinstance(spec.values[0], ast.Constant)):
-                return f"$py.format({inner}, {json.dumps(spec.values[0].value)})"
+                return self.format_js(v, inner, spec.values[0].value)
             return f"$py.format({inner}, {self.expr(spec, scope)})"
         return f"$py.str({inner})"
+
+    def format_js(self, node, inner, spec):
+        """JS for ``format(inner, spec)`` where ``spec`` is written in the source.
+
+        The runtime formats the common specs (``.2f``, ``,``, ``>8``, ``%``). The rest of Python's
+        mini-language is written out here (``x``, ``o``, ``b``, ``e``), or refused: a spec the browser
+        would get wrong is a compile error, not different output.
+        """
+        def unsupported(why):
+            return self.error(node, f"format spec {spec!r} is not supported in browser code: {why}")
+
+        m = _FORMAT_SPEC.fullmatch(spec)
+        if m is None:
+            raise unsupported("it is not a format spec Python accepts")
+        fill, align, sign, z, alt, zero, width, group, prec, typ = m.groups()
+        if align == "=":
+            raise unsupported("'=' alignment")
+        if sign == " ":
+            raise unsupported("the ' ' sign option")
+        if z:
+            raise unsupported("the 'z' option")
+        if group == "_":
+            raise unsupported("'_' as a thousands separator; use ','")
+        if typ in ("g", "G", "n", "c"):
+            raise unsupported(f"the {typ!r} type; use 'f', 'e' or 'd'")
+        if alt and typ not in _INT_BASES:
+            raise unsupported("'#' goes with the 'x', 'o' and 'b' types only")
+        plus = "+" if sign == "+" else ""
+        pad = (fill or "") + (align or "")                 # "" or e.g. "*^"
+        if typ in _INT_BASES:
+            if group or prec is not None:
+                raise unsupported(f"',' and a precision can't be used with the {typ!r} type")
+            base, prefix = _INT_BASES[typ]
+            head = f'($n < 0 ? "-" : {json.dumps(plus)})' + (f" + {json.dumps(prefix)}" if alt else "")
+            digits = f"Math.abs($n).toString({base})" + (".toUpperCase()" if typ == "X" else "")
+            if zero and not align:                         # zeros go between the sign and the digits
+                body = f"(($h) => $h + {digits}.padStart({int(width or 0)} - $h.length, \"0\"))({head})"
+            else:
+                body = f"{head} + {digits}"
+            js = f"(($n) => {body})(Math.trunc({inner}))"
+            if width and (align or not zero):
+                js = f"$py.format({js}, {json.dumps((pad or '>') + width)})"
+            return js
+        if typ in ("e", "E"):
+            if group or zero:
+                raise unsupported(f"',' and zero padding can't be used with the {typ!r} type")
+            # JavaScript writes the exponent as e+4; Python writes at least two digits: e+04.
+            js = (f"$py.format({inner}, {json.dumps(plus + '.' + (prec or '6') + 'e')})"
+                  ".replace(/e([+-])(\\d)$/, \"e$10$2\")") + (".toUpperCase()" if typ == "E" else "")
+            if width:
+                js = f"$py.format({js}, {json.dumps((pad or '>') + width)})"
+            return js
+        if typ == "F":
+            typ = "f"
+        if zero and group:
+            raise unsupported("',' together with zero padding")
+        if zero and align:                                 # Python: an alignment turns "0" into the fill
+            pad, zero = (fill or "0") + align, None
+        rebuilt = pad + plus + (zero or "") + (width or "") + (group or "") + \
+            ("." + prec if prec is not None else "") + (typ or "")
+        return f"$py.format({inner}, {json.dumps(rebuilt)})"
+
+    def str_format_js(self, node, template, scope):
+        """JS for ``"template".format(...)`` with the template written in the source, when a field has
+        a format spec the runtime doesn't know (``{:x}``, ``{:e}``, ...); otherwise None and the runtime
+        formats it as before."""
+        try:
+            fields = list(string.Formatter().parse(template))
+        except ValueError as e:
+            raise self.error(node, f"str.format(): {e}") from None
+        plain = lambda spec: self.format_js(node, "$v", spec) == f"$py.format($v, {json.dumps(spec)})"  # noqa: E731
+        if all(not spec or "{" in spec or plain(spec) for _, _, spec, _ in fields):
+            return None
+        if any(isinstance(a, ast.Starred) for a in node.args) or any(k.arg is None for k in node.keywords):
+            raise self.error(node, "str.format() with * or ** and this format spec is not supported "
+                                   "in browser code; use an f-string")
+        names = [f"$a{i}" for i in range(len(node.args))] + [f"$k_{k.arg}" for k in node.keywords]
+        given = [self.expr(a, scope) for a in node.args] + [self.expr(k.value, scope) for k in node.keywords]
+        parts, auto = [], 0
+        for literal, name, spec, conversion in fields:
+            if literal:
+                parts.append(json.dumps(literal))
+            if name is None:
+                continue
+            if name == "":
+                name, auto = str(auto), auto + 1
+            ref = f"$a{name}" if name.isdigit() else f"$k_{name}"
+            if ref not in names or (spec and "{" in spec) or conversion == "a":
+                raise self.error(node, f"str.format(): the field {{{name}}} is not supported in browser code "
+                                       "together with this format spec; use an f-string")
+            if conversion:
+                ref = f"$py.{'repr' if conversion == 'r' else 'str'}({ref})"
+            parts.append(self.format_js(node, ref, spec) if spec else f"$py.str({ref})")
+        body = " + ".join(parts) or '""'
+        return f"(({', '.join(names)}) => {body})({', '.join(given)})"
+
+    def percent_js(self, node, template, rnode, scope):
+        """JS for ``"template" % values`` with the template written in the source, or None to leave it
+        to the runtime (which knows ``%s %d %r %f %.2f``): widths, flags and the other types are
+        translated here through :meth:`format_js`."""
+        found = list(_PERCENT.finditer(template))
+        simple = all(not m.group(1) and not m.group(2) and not m.group(3)
+                     and (m.group(5) in "sdr%" and m.group(4) is None or m.group(5) == "f") for m in found)
+        if simple or "%" not in template:
+            return None
+        if template.count("%") != sum(2 if m.group(5) == "%" else 1 for m in found):
+            raise self.error(node, "incomplete format in the text before `%`")
+        conversions = [m for m in found if m.group(5) != "%"]
+        for m in conversions:
+            if m.group(1) is not None or "*" in (m.group(3), m.group(4)):
+                raise self.error(node, f"{m.group(0)!r} is not supported in browser code; use an f-string")
+        if isinstance(rnode, ast.Tuple):
+            if len(rnode.elts) != len(conversions):
+                raise self.error(node, f"the text has {len(conversions)} % conversions "
+                                       f"but {len(rnode.elts)} values are given")
+            values, wrap = [self.expr(e, scope) for e in rnode.elts], None
+        elif len(conversions) == 1:
+            values, wrap = [self.expr(rnode, scope)], None
+        else:
+            values, wrap = [f"$t[{i}]" for i in range(len(conversions))], self.expr(rnode, scope)
+        parts, pos, n = [], 0, 0
+        for m in found:
+            if m.start() > pos:
+                parts.append(json.dumps(template[pos:m.start()]))
+            pos = m.end()
+            flags, width, prec, typ = m.group(2), m.group(3) or "", m.group(4), m.group(5)
+            if typ == "%":
+                parts.append('"%"')
+                continue
+            value = values[n]
+            n += 1
+            if " " in flags:
+                raise self.error(node, f"{m.group(0)!r}: the ' ' flag is not supported in browser code")
+            left = "-" in flags
+            if typ in ("s", "r"):
+                js = f"$py.{'str' if typ == 's' else 'repr'}({value})"
+                if prec:
+                    js += f".slice(0, {int(prec)})"
+                if width:
+                    js = f"$py.format({js}, {json.dumps(('<' if left else '>') + width)})"
+                parts.append(js)
+                continue
+            if typ in ("i", "u"):
+                typ = "d"
+            if typ not in ("d", "f", "F", "e", "E", "x", "X", "o"):
+                raise self.error(node, f"{m.group(0)!r}: the {typ!r} conversion is not supported in browser code")
+            if typ in ("d", "x", "X", "o") and prec:
+                raise self.error(node, f"{m.group(0)!r}: a precision with {typ!r} is not supported in browser code")
+            spec = ("<" if left and width else "") + ("+" if "+" in flags else "") + \
+                ("#" if "#" in flags and typ in "xXo" else "") + \
+                ("0" if "0" in flags and not left and width and typ not in "eE" else "") + width + \
+                ("." + (prec or "0") if prec is not None and typ in "fFeE" else ".6" if typ in "fFeE" else "") + typ
+            parts.append(self.format_js(node, value, spec))
+        if pos < len(template):
+            parts.append(json.dumps(template[pos:]))
+        js = "(" + " + ".join(parts) + ")"
+        return js if wrap is None else f"(($t) => {js})({wrap})"
 
     def x_List(self, node, scope):
         return "[" + ", ".join(self.elt(e, scope) for e in node.elts) + "]"
@@ -410,6 +612,8 @@ class Translator:
                 return f"({a} + {b})"
             return f"$py.add({a}, {b})"
         if isinstance(op, ast.Sub):
+            if _is_set(lnode) or _is_set(rnode):          # set difference (a set written here: {..} or set(..))
+                return f"(($a, $b) => new Set([...$a].filter(($x) => !$b.has($x))))({a}, {b})"
             return f"({a} - {b})"
         if isinstance(op, ast.Mult):
             if num_l and num_r:
@@ -420,12 +624,33 @@ class Translator:
         if isinstance(op, ast.FloorDiv):
             return f"$py.floordiv({a}, {b})"
         if isinstance(op, ast.Mod):
+            if isinstance(lnode, ast.Constant) and isinstance(lnode.value, str) and ljs is None:
+                js = self.percent_js(lnode, lnode.value, rnode, scope)
+                if js is not None:
+                    return js
             return f"$py.mod({a}, {b})"
         if isinstance(op, ast.Pow):
+            if _int_const(lnode) is not None and _int_const(rnode) is not None and _int_const(rnode) >= 0:
+                # As for a literal: a whole number the browser can't hold is an error, not a rounded value.
+                if _int_const(rnode) > 2048 and abs(_int_const(lnode)) > 1 \
+                        or abs(_int_const(lnode) ** min(_int_const(rnode), 2048)) > 2 ** 53:
+                    raise self.error(lnode, "integers beyond 2**53 cannot be represented exactly in the browser")
             return f"({a} ** {b})"
-        bit = {ast.BitAnd: "&", ast.BitOr: "|", ast.BitXor: "^", ast.LShift: "<<", ast.RShift: ">>"}
+        if isinstance(op, ast.LShift):       # JavaScript's << and >> work on 32 bits; Python's don't
+            return f"({a} * 2 ** {b})"
+        if isinstance(op, ast.RShift):
+            return f"Math.floor({a} / 2 ** {b})"
+        bit = {ast.BitAnd: "&", ast.BitOr: "|", ast.BitXor: "^"}
         if type(op) in bit:
-            return f"({a} {bit[type(op)]} {b})"
+            sym = bit[type(op)]
+            if num_l or num_r:
+                return f"({a} {sym} {b})"
+            # The operands may be sets (or, for |, dicts): decided where the code runs.
+            sets = {"|": "new Set([...$a, ...$b])",
+                    "&": "new Set([...$a].filter(($x) => $b.has($x)))",
+                    "^": "new Set([...$a].filter(($x) => !$b.has($x)).concat([...$b].filter(($x) => !$a.has($x))))"}
+            dicts = '$py.isinstance($a, ["dict"]) ? {...$a, ...$b} : ' if sym == "|" else ""
+            return f"(($a, $b) => $a instanceof Set ? {sets[sym]} : {dicts}$a {sym} $b)({a}, {b})"
         raise self.error(lnode, f"operator {type(op).__name__} is not supported in browser code")
 
     def x_BoolOp(self, node, scope):
@@ -483,6 +708,12 @@ class Translator:
             return f"({a} {'===' if isinstance(op, ast.Is) else '!=='} {b})"
         if isinstance(op, (ast.Eq, ast.NotEq)):
             prim = _is_prim(lnode) or _is_prim(rnode)
+            for lit, other in ((lnode, b), (rnode, a)):
+                if isinstance(lit, ast.Constant) and isinstance(lit.value, bool):
+                    # In Python True == 1 and False == 0; in JavaScript true === 1 is false.
+                    num, js_lit = int(lit.value), "true" if lit.value else "false"
+                    test = f'(($v) => typeof $v === "number" ? $v === {num} : $v === {js_lit})({other})'
+                    return test if isinstance(op, ast.Eq) else "!" + test
             if none_l or none_r:
                 return f"({a} {'==' if isinstance(op, ast.Eq) else '!='} {b})"
             if prim:
@@ -668,6 +899,9 @@ class Translator:
                         raise self.error(node, "isinstance() in browser code supports builtin types only")
                     names.append(t.id)
                 return f"$py.isinstance({self.expr(node.args[0], scope)}, {json.dumps(names)})"
+            if kind is None and f.id == "format" and len(node.args) == 2 and not node.keywords \
+                    and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str):
+                return self.format_js(node, self.expr(node.args[0], scope), node.args[1].value)
             if kind is None and f.id in BUILTINS:
                 args = self.args(node, scope)
                 kw = self.kwargs_obj(node, scope)
@@ -703,6 +937,10 @@ class Translator:
             root = _root_name(f.value)
             root_kind = scope.lookup(root) if root else None
             js_root = root_kind in ("browser_global",) or (root_kind is None and root in JS_GLOBALS)
+            if f.attr == "format" and isinstance(f.value, ast.Constant) and isinstance(f.value.value, str):
+                js = self.str_format_js(node, f.value.value, scope)
+                if js is not None:
+                    return js
             if f.attr in PY_METHODS and not js_root:
                 args = self.args(node, scope)
                 kw = self.kwargs_obj(node, scope)
@@ -716,6 +954,17 @@ class Translator:
                 return f"$py.m({self.expr(f.value, scope)}, {json.dumps(f.attr)}{argstr})"
             if root in self.ctx.npm_bindings and root_kind == "browser_global":
                 return self.js_call("$py.callm", [self.expr(f.value, scope), json.dumps(f.attr)], node, scope)
+            if f.attr in INLINE_STR_METHODS and not js_root and not node.keywords \
+                    and len(node.args) == INLINE_STR_METHODS[f.attr][0] \
+                    and not any(isinstance(arg, ast.Starred) for arg in node.args):
+                args = ", ".join(["$o"] + [f"$a{i}" for i in range(len(node.args))])
+                given = ", ".join([self.expr(f.value, scope)] + self.args(node, scope))
+                own = f"$o.{f.attr}({args.partition(', ')[2]})"
+                return (f"(({args}) => typeof $o === \"string\" ? {INLINE_STR_METHODS[f.attr][1]}({args}) "
+                        f": {own})({given})")
+            if f.attr in UNSUPPORTED_METHODS and not js_root:
+                raise self.error(node, f".{f.attr}() is not supported in browser code "
+                                       "(see docs/07-browser-python.md for the methods that are)")
             if node.keywords:
                 raise self.error(node, f"keyword arguments are not supported for .{f.attr}() in browser code")
             return f"{self.expr(f, scope)}({', '.join(self.args(node, scope))})"

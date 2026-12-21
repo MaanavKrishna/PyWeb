@@ -41,12 +41,39 @@ browser unnoticed, and orjson is left unused until it has a fixed release.
   variable; it was ignored, and the inner function got its own copy.
 - **The minifier keeps the space in `5 .toFixed(1)`**; without it the
   output was a syntax error.
+- **Python that gave a different answer in the browser.** Found by
+  running the same lines on the server and as compiled JavaScript. These
+  now give Python's answer:
+  - `f"{255:x}"`, `{n:08b}`, `{n:#x}`, `{n:o}` and `{n:X}` printed the
+    plain number; `{x:e}` printed a one-digit exponent (`1.23e+4`). The
+    same specs in `format(n, "x")` and `"{:x}".format(n)`.
+  - `"%5.2f" % x`, `"%05d" % n`, `"%-10s|" % s`, `"%x" % n` and the other
+    `%` conversions with a width, flag or precision came out as the
+    template itself, unformatted.
+  - `1 << 40` gave `256` and `n >> 1` was limited to 32 bits.
+  - `{1, 2} | {2, 3}` gave `0`: `| & ^ -` on sets and `|` on dicts now
+    work.
+  - `1 == True` and `x == False` for a number `x` gave the opposite of
+    Python.
+  - `round(2.675, 2)` gave `2.68` (Python: `2.67`).
+  - `f"{-10:05d}"` gave `00-10` (Python: `-0010`).
+  - `"a b".partition(" ")`, `rpartition`, `swapcase`, `removeprefix` and
+    `removesuffix` failed when the handler ran ("is not a function").
 
 ### Changed
 - The `all` extra no longer installs orjson. `pyweb-stack[speed]` still
   does, and it takes effect once orjson has a fixed release.
 - Pages opened before the upgrade hold live query specs in the old form;
   they are refused, and the page asks for a reload.
+- **Some browser code that used to compile is now a compile error**,
+  because the browser printed something other than Python would, or failed
+  only when the handler ran: the format types `g`, `n` and `c`, `=`
+  alignment, `_` grouping and `,` with zero padding in a format spec; `%g`, `%c` and `*` widths
+  in `%` formatting; a power of two literals above 2**53 (`2 ** 64`, as
+  for a literal that large); and Python methods the browser has no version
+  of (`casefold`, `rsplit`, `popitem`, `issubset`, ...). The message says
+  what to write instead. What is still different is listed under "Known
+  differences" in docs/07-browser-python.md.
 
 ### Internal
 - CI: the browser jobs run on Ubuntu 24.04 (the pinned Playwright can't be

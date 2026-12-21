@@ -131,8 +131,10 @@ def check_extras(app):
         wants.append(("cryptography", "passkeys", "pyweb-stack[crypto]"))
     missing = [(mod, why, extra) for mod, why, extra in wants if not _has(mod)]
     if not missing:
-        detail = "everything the app imports is installed" + ("" if _has("orjson") else
-                                                               " (pyweb-stack[speed] would make JSON faster)")
+        from . import _speedups
+        note = _speedups.orjson_note()
+        detail = "everything the app imports is installed" + (
+            f" ({note})" if note else "" if _has("orjson") else " (pyweb-stack[speed] would make JSON faster)")
         return [Check("extras", OK, detail)]
     return [Check("extras", FAIL, f"{why} needs the {mod} package", f"pip install '{extra}'")
             for mod, why, extra in missing]

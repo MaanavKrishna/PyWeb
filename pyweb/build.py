@@ -66,6 +66,8 @@ def minify_js(js: str, *, minifier=None) -> str:
                 out.append(" ")
             elif pending_space and prev in "+-" and tok[0] == prev:
                 out.append(" ")
+            elif pending_space and tok == "." and last[:1].isdigit():
+                out.append(" ")      # `5 .toFixed(1)`: without the space it reads as the number `5.`
         out.append(tok)
         last = tok
         pending_space = pending_newline = False

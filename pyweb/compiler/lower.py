@@ -46,7 +46,7 @@ MOTION_IMPORT = 'import * as $motion from "./motion-api.js";'
 #: pyweb.motion names browser code can use (motion-api.js).
 MOTION_API = ("animate", "timeline", "stagger", "scroll_progress", "use_transform")
 LIVE_IMPORT = 'import { subscribe as $subscribe, live as $live, join as $join } from "./live.js";'
-SECRET_NAME = re.compile(r"(?i)(secret|password|passwd|api_?key|token|private_?key|credential)")
+SECRET_NAME = pyjs.SECRET_NAME
 
 PAGE_DECORATOR_ATTRS = ("page",)
 LAYOUT_DECORATOR = "layout"
@@ -1088,14 +1088,31 @@ def classify(info, ctx):
     # (HTML or JSON state), so secret-looking values are a compile error.
     # Empty form state (`password = ""` bound to an input) is user input.
     for name in sorted(refs & set(info.order)):
-        if not SECRET_NAME.search(name):
-            continue
         lit = info.literal.get(name, None)
+        if not SECRET_NAME.search(name):
+            # Whatever it's called: a literal that is a key in a known format, or an address with its password.
+            why = pyjs.secret_reason(name, lit) if isinstance(lit, (str, bytes, list, tuple, dict, set)) else None
+            if why:
+                raise CompileError(
+                    f"{name!r} would be sent to the browser (markup or browser code reads it), and it {why}. "
+                    "Keep secrets inside @server functions",
+                    getattr(info.inits.get(name), "lineno", fn.lineno), ctx.filename)
+            continue
         if info.origin.get(name) == "server" or lit not in (None, "", 0, False):
             raise CompileError(
                 f"server secret {name!r} would be sent to the browser (markup or browser code "
                 "reads it). Keep secrets inside @server functions",
                 getattr(info.inits.get(name), "lineno", fn.lineno), ctx.filename)
+    # Module constants the markup shows are written into the HTML (browser code that reads one is
+    # checked where it is translated).
+    for name in sorted(refs & set(ctx.modconsts)):
+        why = pyjs.secret_reason(name, ctx.modconsts[name])
+        if why and name not in info.order and name not in info.params:
+            line = next((n.lineno for h in info.handlers.values() for n in ast.walk(h)
+                         if isinstance(n, ast.Name) and n.id == name), fn.lineno)
+            raise CompileError(
+                f"module constant {name!r} would be sent to the browser (this page's markup or browser code "
+                f"reads it), and it {why}. Keep secrets inside @server functions", line, ctx.filename)
     info.sent = sent
 
     # Placement report for `pyweb inspect`.

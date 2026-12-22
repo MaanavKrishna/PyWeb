@@ -144,6 +144,36 @@ def test_specs_are_signed(bus, db):
     assert livedata.adopt_spec(forged, "secret") is None               # an unknown database
 
 
+def test_specs_expire(bus, db):
+    """The threat model says specs expire; they were signed but good for ever."""
+    dbid = livedata.database_id(db)
+    token = livedata.make_spec("secret", dbid, "select * from todos", (), ["todos"], max_age=60, now=1000)
+    assert livedata.read_spec(token, "secret", now=1030) == (dbid, "select * from todos", (), ["todos"], None)
+    assert livedata.adopt_spec(token, "secret", now=1030) in livedata.REGISTRY.entries
+    assert livedata.read_spec(token, "secret", now=1061) is None
+    assert livedata.adopt_spec(token, "secret", now=1061) is None
+    assert livedata.adopt_spec(token, "secret") is None                    # long expired by now
+    # A spec in the earlier form (no expiry) is refused: the page reloads and gets a new one.
+    from pyweb.realtime import _b64
+    payload = _b64(json.dumps([dbid, "select * from todos", [], ["todos"], None]).encode())
+    assert livedata.adopt_spec(f"{payload}.{livedata._sign('secret', payload)}", "secret") is None
+    # By default a spec lasts as long as the feed it comes with.
+    from pyweb.realtime import FEED_MAX_AGE
+    fresh = livedata.make_spec("secret", dbid, "select * from todos", (), ["todos"], now=1000)
+    assert livedata.read_spec(fresh, "secret", now=1000 + FEED_MAX_AGE - 1) is not None
+    assert livedata.read_spec(fresh, "secret", now=1000 + FEED_MAX_AGE + 1) is None
+
+
+def test_a_spec_is_only_taken_with_its_own_feed(bus, db):
+    dbid = livedata.database_id(db)
+    token = livedata.make_spec("secret", dbid, "select * from todos", (), ["todos"])
+    own = livedata.LIVE_CHANNEL + livedata.REGISTRY.key(dbid, "select * from todos", (), ["todos"])
+    assert livedata.adopt_spec(token, "secret", channel=livedata.LIVE_CHANNEL + "another-query") is None
+    assert livedata.adopt_spec(token, "secret", channel="chat") is None
+    assert not livedata.REGISTRY.entries                                   # nothing was started
+    assert livedata.LIVE_CHANNEL + livedata.adopt_spec(token, "secret", channel=own) == own
+
+
 APP = textwrap.dedent('''
     from pyweb import App, live, server
     from pyweb.db import connect
@@ -189,6 +219,13 @@ def test_live_page_variables(bus, tmp_path, monkeypatch):
     events = client.get(f"/__pyweb/events?feed={meta['feed']}&live={meta['spec']}").text
     data = [json.loads(line[5:]) for line in events.splitlines() if line.startswith("data:")]
     assert data[-1]["rows"] == [{"title": "milk"}, {"title": "eggs"}]
+    # The feed of one live query doesn't start (or read) another: each spec goes with its own feed.
+    other = state["$live:count"]
+    livedata.REGISTRY.entries.clear()
+    assert client.get(f"/__pyweb/live?feed={meta['feed']}&live={other['spec']}").status == 403
+    assert not livedata.REGISTRY.entries
+    snap = client.get(f"/__pyweb/live?feed={other['feed']}&live={other['spec']}")
+    assert snap.status == 200 and snap.json()["rows"] == [{"n": 2}]
 
 
 def test_live_is_for_pages_and_layouts():

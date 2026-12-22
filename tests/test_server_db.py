@@ -64,6 +64,16 @@ def test_parameterized_only():
         Query("items").build_delete()
 
 
+def test_filter_operators_check_the_column_name_too():
+    """``where(name__gt=...)`` put the part before ``__gt`` into the SQL unchecked, so a filter built
+    from request data (``where(**request.args)``) could carry SQL in the column name."""
+    sql, params = Query("items").where(qty__gte=2, name__like="a%").build_select()
+    assert sql == 'SELECT * FROM "items" WHERE "qty" >= ? AND "name" LIKE ?' and params == [2, "a%"]
+    for evil in ('qty" > 0 OR "1"="1" --__gt', "qty; DROP TABLE items--__lt", '"__ne', "__eq"):
+        with pytest.raises(ValueError, match="invalid column"):
+            Query("items").where(**{evil: 1})
+
+
 def test_transaction_rollback(db):
     with pytest.raises(RuntimeError):
         with db.transaction():

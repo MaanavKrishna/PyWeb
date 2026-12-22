@@ -352,9 +352,10 @@ def change_message(old_rows, rows, row_key, prev, version):
     return patch if size < len(_speedups.json_bytes(full, default=str)) else full
 
 
-def snapshot(spec, secret):
-    """``{"version", "rows"}`` now, for a browser that missed a change; None if the spec is bad."""
-    key = adopt_spec(spec, secret)
+def snapshot(spec, secret, *, channel=None):
+    """``{"version", "rows"}`` now, for a browser that missed a change; None if the spec is bad
+    (or, with ``channel``, isn't the query of that feed's channel)."""
+    key = adopt_spec(spec, secret, channel=channel)
     if key is None:
         return None
     entry = REGISTRY.entries.get(key)
@@ -374,14 +375,17 @@ def _sign(secret, payload):
     return hmac.new(key, b"pyweb-live:" + payload.encode(), hashlib.sha256).hexdigest()[:40]
 
 
-def make_spec(secret, dbid, sql, params, tables, row_key=None):
-    from .realtime import _b64
-    payload = _b64(json.dumps([dbid, sql, list(params), tables, row_key], default=str).encode())
+def make_spec(secret, dbid, sql, params, tables, row_key=None, *, max_age=None, now=None):
+    """A signed description of a live query, for the page that shows it. It expires with the page's
+    feed (see :func:`pyweb.realtime.make_feed`): a spec kept from an old page can't be replayed later."""
+    from .realtime import FEED_MAX_AGE, _b64
+    expires = int((now or time.time()) + (FEED_MAX_AGE if max_age is None else max_age))
+    payload = _b64(json.dumps([dbid, sql, list(params), tables, row_key, expires], default=str).encode())
     return f"{payload}.{_sign(secret, payload)}"
 
 
-def adopt_spec(token, secret):
-    """Register the query a signed spec describes (a page rendered elsewhere is listening). Returns its key."""
+def read_spec(token, secret, *, now=None):
+    """``(database id, sql, params, tables, row key)`` of a signed spec; None if forged or expired."""
     import hmac
     from .keys import any_valid
     from .realtime import _unb64
@@ -390,13 +394,30 @@ def adopt_spec(token, secret):
     if not payload or not any_valid(candidates, lambda k: hmac.compare_digest(sig, _sign(k, payload))):
         return None
     try:
-        dbid, sql, params, tables, *rest = json.loads(_unb64(payload))
-    except (ValueError, TypeError):
+        dbid, sql, params, tables, row_key, expires = json.loads(_unb64(payload))
+        if expires < (now or time.time()):
+            return None
+    except (ValueError, TypeError):      # includes specs made before they carried an expiry
+        return None
+    return dbid, sql, tuple(params), tables, row_key
+
+
+def adopt_spec(token, secret, *, channel=None, now=None):
+    """Register the query a signed spec describes (a page rendered elsewhere is listening). Returns its key.
+
+    With ``channel`` (the channel of the feed that came with the spec), the spec is only taken when it
+    describes that channel's query: a valid feed for one live query can't be used to start another.
+    """
+    spec = read_spec(token, secret, now=now)
+    if spec is None:
+        return None
+    dbid, sql, params, tables, row_key = spec
+    if channel is not None and channel != LIVE_CHANNEL + REGISTRY.key(dbid, sql, params, tables):
         return None
     db = _databases.get(dbid)
     if db is None:
         return None
-    return REGISTRY.add(db, sql, tuple(params), tables, rest[0] if rest else None).key
+    return REGISTRY.add(db, sql, params, tables, row_key).key
 
 
 # -------------------------------------------------------------------- API

@@ -24,7 +24,10 @@ pyweb.lock: 2 package(s); files in static/vendor/
 1. It picks the newest version that matches the range you give
    (`pyweb add chart.js@^4`, `pyweb add lit@3.2`), or the latest one.
 2. It downloads the package and checks it against the registry's
-   sha512 checksum.
+   checksum (sha512; sha1 for packages published before npm had it). A
+   package with no checksum is refused. A version that is already in
+   `pyweb.lock` must also match the checksum recorded there, so a
+   version whose contents changed on the registry is refused too.
 3. It follows the `import` statements from the package's browser entry
    point and copies only the files they reach into
    `static/vendor/<name>@<version>/`. Dependencies are installed the

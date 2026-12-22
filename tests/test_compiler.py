@@ -34,6 +34,16 @@ def test_server_call_from_handler_becomes_awaited_rpc():
     assert out["pages"]["H"]["placement"]["go"][0] == "browser"
 
 
+def test_server_call_in_a_chained_comparison_is_sent_once():
+    src = ("from pyweb import App, server\napp = App()\n@server\ndef stock(item: str) -> int:\n"
+           "    return 3\n@app.page('/')\ndef H():\n    ok = False\n"
+           "    def check():\n        ok = 0 < stock('pen') < 10\n    <button onclick={check}>{ok}</button>\n")
+    js = compile_source(src, filename="app.pyweb")["pages"]["H"]["js"]
+    assert js.count('$rpc("stock"') == 1, js          # it was written, and so sent, twice
+    assert "async function check()" in js
+    assert "(await (async ($t" in js                    # the value is kept by an async arrow, awaited
+
+
 def test_server_only_names_cannot_reach_the_browser():
     import pytest
     from pyweb.compiler.errors import CompileError
@@ -96,6 +106,58 @@ def test_secret_from_server_is_rejected_even_if_not_literal():
            "    db_password = os.environ['DB_PASSWORD']\n    <p>{db_password}</p>\n")
     with pytest.raises(ValueError):
         compile_source(src, filename="x.pyweb")
+
+
+_HEAD = "from pyweb import App, server\napp = App()\n"
+_HANDLER = ("@app.page('/')\ndef H():\n    shown = ''\n    def go():\n        shown = {expr}\n"
+            "    <button onclick={{go}}>{{shown}}</button>\n")
+
+
+def _leaks(src, *needles):
+    page = compile_source(src, filename="x.pyweb")["pages"]["H"]
+    return [n for n in needles if n in page["js"] or n in page["html"]]
+
+
+def test_module_constants_with_secrets_never_go_to_the_browser():
+    """Only page variables were checked, and only by name: a module constant that a handler read was
+    written into the page's JavaScript, e.g. a database address with its password."""
+    import pytest
+    stripe = "sk_live_" + "a1B2" * 6           # pyweb: allow-secret (made up, in a real key's format)
+    cases = {
+        # read by a handler: a plain name, a password inside the value
+        _HEAD + "DATABASE_URL = 'postgresql://app:hunter2@db.internal/prod'\n" + _HANDLER.format(expr="DATABASE_URL"):
+            ("module constant 'DATABASE_URL'", "address with a password", "x.pyweb:8"),
+        # shown by markup only (no JavaScript at all): it would be in the HTML
+        _HEAD + "DATABASE_URL = 'postgresql://app:hunter2@db.internal/prod'\n@app.page('/')\ndef H():\n"
+                "    <p>{DATABASE_URL}</p>\n":
+            ("module constant 'DATABASE_URL'", "address with a password"),
+        # named like a secret
+        _HEAD + "DB_PASSWORD = 'hunter2'\n" + _HANDLER.format(expr="DB_PASSWORD"):
+            ("module constant 'DB_PASSWORD'", "named like a secret"),
+        # a key in a known format, inside a dict, read through a helper function
+        _HEAD + f"BILLING = {{'key': '{stripe}'}}\ndef label(x):\n    return BILLING['key'] + x\n"
+              + _HANDLER.format(expr="label('a')"):
+            ("module constant 'BILLING'", "Stripe key"),
+        # a page variable with a plain name and a credential for a value
+        _HEAD + "@app.page('/')\ndef H():\n    dsn = 'mysql://root:hunter2@10.0.0.5/app'\n    <p>{dsn}</p>\n":
+            ("'dsn' would be sent to the browser", "address with a password"),
+    }
+    for src, expected in cases.items():
+        with pytest.raises(ValueError) as e:
+            compile_source(src, filename="x.pyweb")
+        assert all(text in str(e.value) for text in expected), str(e.value)
+        assert "hunter2" not in str(e.value) and stripe not in str(e.value)     # the message doesn't repeat it
+
+
+def test_constants_that_are_not_secrets_still_reach_the_browser():
+    # The same constant is fine while only server code reads it.
+    src = (_HEAD + "DATABASE_URL = 'postgresql://app:hunter2@db.internal/prod'\n@server\ndef ping() -> str:\n"
+           "    return DATABASE_URL[:10]\n" + _HANDLER.format(expr="ping()"))
+    assert _leaks(src, "hunter2", "DATABASE_URL") == []
+    # Numbers with secret-sounding names, and an address that only looks a little like one.
+    src = (_HEAD + "TOKEN_LIMIT = 4000\nPASSWORD_MIN = 8\nSITE = 'https://example.com/a:b@c'\n"
+           + _HANDLER.format(expr="str(TOKEN_LIMIT + PASSWORD_MIN) + SITE"))
+    assert _leaks(src, "4000", "https://example.com/a:b@c") == ["4000", "https://example.com/a:b@c"]
 
 
 def test_server_values_stay_private_unless_read():

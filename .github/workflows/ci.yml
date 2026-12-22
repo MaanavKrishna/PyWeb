@@ -28,9 +28,15 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
-      - run: pip install -e ".[all]" pip-audit
+      - run: pip install -e ".[all,speed]" pip-audit
       # Known vulnerabilities in anything PyWeb installs (the package itself is skipped as editable).
-      - run: pip-audit --skip-editable --progress-spinner off
+      # orjson (the speed extra) has four advisories with no fixed release. PyWeb doesn't encode with
+      # the affected releases (pyweb/_speedups.py, tests/test_speedups.py) and never calls orjson.loads,
+      # so those four are listed here; any new advisory still fails this job.
+      - run: >-
+          pip-audit --skip-editable --progress-spinner off
+          --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404
+          --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406
 
   test:
     name: unit (Python ${{ matrix.python }})
@@ -108,7 +114,9 @@ jobs:
 
   browser:
     name: browser (Playwright + Chromium)
-    runs-on: ubuntu-latest
+    # Not ubuntu-latest: that label now means Ubuntu 26, which the pinned Playwright below can't set up
+    # (no system packages or browser builds for it). Move both together, with new screenshot baselines.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -139,7 +147,7 @@ jobs:
 
   browsers:
     name: browser (${{ matrix.engine }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04     # as above: the pinned Playwright supports up to Ubuntu 24.04
     strategy:
       fail-fast: false
       matrix:
@@ -196,7 +204,7 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
-      - run: pip install -e ".[all,test]" openapi-spec-validator
+      - run: pip install -e ".[all,speed,test]" openapi-spec-validator
       # Everything but the browser tests, with the services: the job-store contract,
       # Redis-backed sessions/rate limits/throttles and the integration suites all run here.
       - run: python -m pytest tests -q -p no:cacheprovider -rs --ignore=tests/e2e

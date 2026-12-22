@@ -1,6 +1,7 @@
 """npm packages without Node: version ranges, the crawler, the lock file, compiler integration."""
 
 import base64
+import gzip
 import hashlib
 import io
 import json
@@ -19,13 +20,15 @@ from pyweb.compiler.errors import CompileError
 
 def tarball(files):
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+    with tarfile.open(fileobj=buf, mode="w") as tar:
         for path, text in files.items():
             data = text.encode() if isinstance(text, str) else text
             info = tarfile.TarInfo("package/" + path)
             info.size = len(data)
             tar.addfile(info, io.BytesIO(data))
-    return buf.getvalue()
+    # No timestamp in the gzip header: a registry serves the same bytes for a version every time, and
+    # a reinstall is checked against the checksum in pyweb.lock.
+    return gzip.compress(buf.getvalue(), mtime=0)
 
 
 class FakeRegistry(P.Registry):
@@ -195,6 +198,64 @@ def test_checksum_mismatch_is_refused(tmp_path):
     reg.blobs[url] = tarball({"package.json": "{}", "index.mjs": "export const evil = 1;"})
     with pytest.raises(P.PackageError, match="checksum mismatch"):
         P.install(str(tmp_path), ["tiny-color@3"], registry=reg)
+
+
+def test_a_package_without_a_checksum_is_refused(tmp_path):
+    """The registry (or a mirror set with PYWEB_NPM_REGISTRY) answering with no checksum at all used to
+    be installed unverified, with an empty checksum in pyweb.lock."""
+    reg = registry()
+    reg.docs["tiny-color"]["versions"]["3.0.0"]["dist"] = {
+        "tarball": reg.docs["tiny-color"]["versions"]["3.0.0"]["dist"]["tarball"]}
+    with pytest.raises(P.PackageError, match="no checksum"):
+        P.install(str(tmp_path), ["tiny-color@3"], registry=reg)
+    assert not (tmp_path / "pyweb.lock").exists() and not (tmp_path / "static").exists()
+
+
+def test_every_checksum_form_the_registry_uses_is_checked(tmp_path):
+    reg = registry()
+    dist = reg.docs["tiny-color"]["versions"]["3.0.0"]["dist"]
+    data = reg.blobs[dist["tarball"]]
+    sha512 = dist["integrity"]
+    sha1_hex = hashlib.sha1(data).hexdigest()  # noqa: S324 - npm's legacy checksum
+    sha256 = "sha256-" + base64.b64encode(hashlib.sha256(data).digest()).decode()
+    good = [{"shasum": sha1_hex}, {"integrity": sha256}, {"integrity": f"sha1-AAAA {sha512}"},   # strongest decides
+            {"integrity": sha512, "shasum": "0" * 40}]
+    bad = [{"shasum": "0" * 40}, {"integrity": "sha256-AAAA"}, {"integrity": f"{sha256} sha512-AAAA"},
+           {"integrity": "sha512-AAAA", "shasum": sha1_hex}]     # a wrong sha512 isn't rescued by a right sha1
+    for i, extra in enumerate(good):
+        reg.docs["tiny-color"]["versions"]["3.0.0"]["dist"] = {"tarball": dist["tarball"], **extra}
+        lock = P.install(str(tmp_path / f"good{i}"), ["tiny-color@3"], registry=reg)
+        assert lock["packages"]["tiny-color"]["integrity"], extra
+    for i, extra in enumerate(bad):
+        reg.docs["tiny-color"]["versions"]["3.0.0"]["dist"] = {"tarball": dist["tarball"], **extra}
+        with pytest.raises(P.PackageError, match="checksum mismatch"):
+            P.install(str(tmp_path / f"bad{i}"), ["tiny-color@3"], registry=reg)
+    reg.docs["tiny-color"]["versions"]["3.0.0"]["dist"] = {"tarball": dist["tarball"], "integrity": "md5-AAAA"}
+    with pytest.raises(P.PackageError, match="no checksum"):     # an algorithm that can't be checked counts as none
+        P.install(str(tmp_path / "unknown"), ["tiny-color@3"], registry=reg)
+
+
+def test_a_reinstall_must_match_the_checksum_in_the_lock(tmp_path):
+    """A locked version whose contents changed on the registry (republished, or a tampered mirror that
+    also serves a matching new checksum) used to be installed silently on the next ``pyweb add``."""
+    original = registry()
+    P.install(str(tmp_path), ["gauge-widget@1.0.0"], registry=original)
+    locked = json.loads((tmp_path / "pyweb.lock").read_text())["packages"]["tiny-color"]
+    before = (tmp_path / "static/vendor/tiny-color@2.4.1/index.mjs").read_text()
+
+    swapped = FakeRegistry({"gauge-widget": {"1.0.0": WIDGET_V1},
+                            "tiny-color": {"2.4.1": {**TINY, "index.mjs": "export function shade(v) { return 'evil'; }\n"}},
+                            "old-cjs": {"1.0.0": {"package.json": json.dumps({"type": "module", "main": "i.js"}),
+                                                  "i.js": "export default 1;\n"}}})
+    assert swapped.docs["tiny-color"]["versions"]["2.4.1"]["dist"]["integrity"] != locked["integrity"]
+    with pytest.raises(P.PackageError, match="not the file pyweb.lock recorded"):
+        P.install(str(tmp_path), ["old-cjs"], registry=swapped)         # adding something else re-resolves all
+    assert json.loads((tmp_path / "pyweb.lock").read_text())["packages"]["tiny-color"] == locked
+    assert (tmp_path / "static/vendor/tiny-color@2.4.1/index.mjs").read_text() == before
+
+    url = swapped.docs["old-cjs"]["versions"]["1.0.0"]["dist"]["tarball"]   # unchanged contents still reinstall
+    original.docs["old-cjs"], original.blobs[url] = swapped.docs["old-cjs"], swapped.blobs[url]
+    assert "old-cjs" in P.install(str(tmp_path), ["old-cjs"], registry=original)["packages"]
 
 
 def test_npm_binding_on_the_server_explains_itself():

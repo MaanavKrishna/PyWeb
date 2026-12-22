@@ -21,6 +21,7 @@ from __future__ import annotations
 import ast
 import json
 import math
+import re
 
 from .errors import CompileError
 
@@ -196,6 +197,32 @@ class _Fn:
         self.is_async = False
 
 
+#: Names that say "this is a credential" (page variables and module constants read by browser code).
+SECRET_NAME = re.compile(r"(?i)(secret|password|passwd|api_?key|token|private_?key|credential)")
+
+
+def secret_reason(name, value):
+    """Why a literal value mustn't reach the browser (text for an error message), or None.
+
+    The value itself decides first (a key in a known format, an address with a password in it), so a
+    plain name such as ``DATABASE_URL`` doesn't hide it; then the name does, for text values.
+    """
+    from ..secret_scan import credential_in
+    found = credential_in(value)
+    if found:
+        return f"holds what looks like a credential ({found})"
+    if SECRET_NAME.search(name) and isinstance(value, (str, bytes)) and value:
+        return "is named like a secret"
+    return None
+
+
+def _repeatable(node):
+    """True when evaluating ``node`` twice cannot differ from evaluating it once (a name or a literal)."""
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        node = node.operand
+    return isinstance(node, (ast.Name, ast.Constant))
+
+
 class Translator:
     def __init__(self, ctx: ModuleContext):
         self.ctx = ctx
@@ -227,6 +254,10 @@ class Translator:
         if kind in (VALUE, CONST, HANDLER):
             return js
         if kind == MODCONST:
+            why = secret_reason(name, self.ctx.modconsts.get(name))
+            if why:           # the constant's value would be written into the page's JavaScript
+                raise self.error(node, f"module constant {name!r} would be sent to the browser (browser code "
+                                       f"reads it here), and it {why}. Keep secrets inside @server functions")
             self.ctx.used_consts.add(name)
             return js
         if kind == HELPER:
@@ -411,16 +442,39 @@ class Translator:
         return out
 
     def x_Compare(self, node, scope):
-        parts = []
-        left = node.left
-        for op, right in zip(node.ops, node.comparators):
-            parts.append(self.compare(op, left, right, scope))
-            left = right
-        return parts[0] if len(parts) == 1 else "(" + " && ".join(parts) + ")"
+        if len(node.ops) == 1:
+            return self.compare(node.ops[0], node.left, node.comparators[0], scope)
+        # A chain (``a < b < c``) uses each middle operand twice, and Python evaluates it once. A name or
+        # a literal can be repeated; anything else (a call, a server call, ``random()``) is kept in a
+        # parameter of an arrow function, assigned where Python evaluates it: order and short-circuit hold.
+        self.fn_stack.append(_Fn(self.fn_stack[-1].name if self.fn_stack else "<expr>"))
+        try:
+            parts, temps = [], []
+            left, left_js = node.left, self.expr(node.left, scope)
+            for i, (op, right) in enumerate(zip(node.ops, node.comparators)):
+                right_js = self.expr(right, scope)
+                again = right_js
+                if i < len(node.ops) - 1 and not _repeatable(right):
+                    again = self.tmp()
+                    temps.append(again)
+                    right_js = f"({again} = {right_js})"
+                parts.append(self.compare(op, left, right, scope, left_js, right_js))
+                left, left_js = right, again
+        finally:
+            fn = self.fn_stack.pop()
+        js = "(" + " && ".join(parts) + ")"
+        if not temps:
+            if fn.is_async:
+                self.mark_async()
+            return js
+        if fn.is_async:      # an operand awaits (a server call): the arrow has to be async too
+            self.mark_async()
+            return f"(await (async ({', '.join(temps)}) => {js})())"
+        return f"(({', '.join(temps)}) => {js})()"
 
-    def compare(self, op, lnode, rnode, scope):
-        a = self.expr(lnode, scope)
-        b = self.expr(rnode, scope)
+    def compare(self, op, lnode, rnode, scope, a=None, b=None):
+        a = self.expr(lnode, scope) if a is None else a
+        b = self.expr(rnode, scope) if b is None else b
         none_l = isinstance(lnode, ast.Constant) and lnode.value is None
         none_r = isinstance(rnode, ast.Constant) and rnode.value is None
         if isinstance(op, (ast.Is, ast.IsNot)):
@@ -1151,11 +1205,16 @@ def _is_ui_placeholder(node):
 
 
 def _local_names(fn):
-    """Names a function assigns (excluding nested function/lambda/comprehension scopes)."""
+    """Names a function assigns (excluding nested function/lambda/comprehension scopes, and names it
+    declares ``nonlocal``: those belong to the enclosing function, so they get no ``let`` here)."""
     out = set()
+    outer = set()
 
     def visit(node):
         for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.Nonlocal):
+                outer.update(child.names)
+                continue
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 out.add(child.name)
                 continue
@@ -1175,7 +1234,7 @@ def _local_names(fn):
             continue
         tmp = ast.Module(body=[stmt], type_ignores=[])
         visit(tmp)
-    return out
+    return out - outer
 
 
 def mark_async_handlers(handlers, scope):

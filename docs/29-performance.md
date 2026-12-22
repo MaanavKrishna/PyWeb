@@ -60,6 +60,14 @@ The JSON is the same apart from two details: very small or very large
 floats are written `1e-7` instead of `1e-07`, and `NaN` becomes `null`
 (which browsers can parse; they can't parse `NaN`).
 
+orjson is used only in releases without known security problems in its
+encoder. Every release up to 3.13.0 has published advisories with no
+fixed release yet (writes past the end of a buffer while encoding
+lists), so PyWeb leaves those unused and encodes with the standard
+library; `pyweb doctor` says so. A later release is picked up as soon
+as you install it. For the same reason the `all` extra no longer
+includes orjson.
+
 ## Free-threaded Python
 
 On a free-threaded build (`python3.14t`, `python3.15t`), server functions

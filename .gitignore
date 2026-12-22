@@ -15,8 +15,12 @@ node_modules/
 .agent_tmp/
 
 
-# databases created by running the examples
+# databases created by running the examples, or by tests and commands run from the repository root
 examples/**/*.db
+/*.db
+/*.db-shm
+/*.db-wal
+/*.db-journal
 tests/deploy/Dockerfile
 tests/deploy/.dockerignore
 tests/deploy/.env*

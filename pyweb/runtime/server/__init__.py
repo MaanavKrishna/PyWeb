@@ -1236,7 +1236,7 @@ class Server:
         name, start = feed
         if spec and name.startswith("pyweb.live:"):
             from pyweb import livedata
-            livedata.adopt_spec(spec, _ctx.verify_keys("live"))   # keep re-running it here too
+            livedata.adopt_spec(spec, _ctx.verify_keys("live"), channel=name)   # keep re-running it here too
         return getattr(self, "bus", None) or _rt.current_bus(), name, start
 
     def live_snapshot(self, token, spec):
@@ -1247,8 +1247,8 @@ class Server:
         if len(feed) == 2:
             return feed
         _bus, name, _start = feed
-        snap = livedata.snapshot(spec, _ctx.verify_keys("live"))
-        if snap is None or name != livedata.LIVE_CHANNEL + livedata.adopt_spec(spec, _ctx.verify_keys("live")):
+        snap = livedata.snapshot(spec, _ctx.verify_keys("live"), channel=name)   # the feed's own query only
+        if snap is None:
             return 403, "invalid live query"
         return snap
 

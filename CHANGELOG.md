@@ -6,6 +6,56 @@ project uses [semantic versioning](https://semver.org).
 
 ## [Unreleased]
 
+Fixes found by a full read and test run of 0.6.3. Read **Changed** before
+upgrading: a build can now fail on a secret that used to ship to the
+browser unnoticed, and orjson is left unused until it has a fixed release.
+
+### Security
+- **Secrets in module constants no longer reach the browser.** The secret
+  check covered page variables only, and only by name. A module-level
+  constant that a handler read or markup showed (for example
+  `DATABASE_URL = "postgresql://app:password@host/db"`) was written into
+  the page's JavaScript or HTML. Module constants are now checked too, and
+  the value counts as well as the name: a key in a known format or an
+  address with a password in it is a compile error whatever it is called.
+- **npm packages: no checksum, no install.** `pyweb add` installed a
+  package unverified when the registry's answer carried no checksum, or one
+  in a form other than sha512. Every form is now checked and a download
+  that can't be verified is refused. A version already in `pyweb.lock`
+  must also match the checksum recorded there.
+- **Live query specs expire**, as the threat model says (a day, like the
+  feed they come with), and a spec is only accepted with the feed of its
+  own query: a feed for one live query can no longer start or run another.
+- **`pyweb.db.Query.where(name__gt=...)` checks the column name.** The part
+  before the operator went into the SQL unchecked, so
+  `where(**request_data)` could inject SQL through a key.
+- **orjson releases with open advisories are left unused.** Every release
+  up to 3.13.0 has published advisories in its encoder with no fixed
+  release. PyWeb encodes with the standard library until a fixed release
+  is installed (`pyweb doctor` says so).
+
+### Fixed
+- **Chained comparisons in browser code evaluate each operand once.**
+  `a < f() < b` called `f` twice; a server call there was sent twice.
+- **`nonlocal` in browser code** assigns to the enclosing function's
+  variable; it was ignored, and the inner function got its own copy.
+- **The minifier keeps the space in `5 .toFixed(1)`**; without it the
+  output was a syntax error.
+
+### Changed
+- The `all` extra no longer installs orjson. `pyweb-stack[speed]` still
+  does, and it takes effect once orjson has a fixed release.
+- Pages opened before the upgrade hold live query specs in the old form;
+  they are refused, and the page asks for a reload.
+
+### Internal
+- CI: the browser jobs run on Ubuntu 24.04 (the pinned Playwright can't be
+  set up on Ubuntu 26, which `ubuntu-latest` now means); the dependency
+  audit covers the speed extra and lists orjson's four open advisories;
+  Dependabot updates the CodeQL action's two steps together.
+- The SQLite files committed at the repository root are gone, and the root
+  is ignored for new ones.
+
 ## [0.6.3]
 
 An audit release. A security and reliability pass over the whole

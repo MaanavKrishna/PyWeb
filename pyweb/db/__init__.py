@@ -93,7 +93,7 @@ class Query:
             if "__" in key:
                 field, op = key.rsplit("__", 1)
                 if op in _OPS:
-                    self._wheres.append((field, _OPS[op], value))
+                    self._wheres.append((_ident(field, "column"), _OPS[op], value))
                     continue
                 self._wheres.append((_ident(key, "column"), value))
             else:

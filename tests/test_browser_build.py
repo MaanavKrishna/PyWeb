@@ -142,6 +142,59 @@ def test_minifier_never_touches_literals():
     assert "// c" not in out
 
 
+def test_minifier_keeps_the_space_between_a_number_and_a_method():
+    assert "5 .toFixed(1)" in _build.minify_js("const c = 5 .toFixed(1);")       # `5.toFixed(1)` is a syntax error
+    assert _build.minify_js("const d = a .b;") == "const d=a.b;\n"               # only numbers need it
+
+
+#: Each module's default export must be the same before and after minifying (run in Node).
+MINIFY_CASES = [
+    "const a = 1, b = {x: 2};\nconst s = `v=${ a + `in ${ b.x + `deep ${ a }` } out` } end`;\nexport default s;",
+    "const f = (o) => `{${ o['}'] }}` ;\nexport default f({'}': 5});",
+    "const s = `${ JSON.stringify({ a: { b: `x${ 1 + 1 }` } }) }`;\nexport default s;",
+    "const t = 'a/b/c';\nlet r = 0;\nif (t.length > 2) /b\\/c/.test(t) && (r = 1);\nexport default r;",
+    "const r = /[/'\"]+/g;\nexport default 'a/\\'b\"c'.replace(r, '-');",
+    "const a = 8, g = 2, i = 1;\nconst x = a / g / i;\nconst y = (a) / 2;\nexport default [x, y];",
+    "function f(s) {\n  return /^\\s*\\/\\/ x/.test(s);\n}\nexport default [f('  // x'), f('y')];",
+    "const s = 'http://x.y/z'; // real comment\nconst t = \"/* not a comment */\";\nexport default [s, t];",
+    "const s = `a // b\n /* c */ ${ 1 /* real */ + 1 } d`;\nexport default s;",
+    "let a = 1\nlet b = a\n++b\nconst c = b\n;[1, 2].forEach((x) => { a += x })\nexport default [a, b, c]",
+    "let a = 1, b = 2;\nconst c = a + +b;\nconst d = a - -b;\nconst e = a++ + b;\nexport default [c, d, e];",
+    "const o = {in: 1};\nconst r = 'in' in o;\nfunction* g() { yield 1; yield* [2]; }\n"
+    "export default [r, typeof o, [...g()], void 0 === undefined];",
+    "const s = 'it\\'s \"q\" \\\\ // x';\nconst t = \"a\\\"b // c\";\nexport default [s, t];",
+    "const h = (s, ...v) => s.raw.join('|') + v.join(',');\nexport default h`<a href=\"//x\">${ 1 }  </a>   ${ 2 }`;",
+    "const s = `${ 'a/b'.replace(/\\//g, '}') }`;\nexport default s;",
+    "const o = null;\nconst a = o?.x ?? 'd';\nconst b = o ?. [0] ?? (1 ? .5 : 2);\nexport default [a, b];",
+    "const f = () => /a}b/;\nexport default f().source;",
+    "let a = 3, b = 1;\nconst c = a-->b;\nexport default [a, c];",
+    "const a = 2 ** 3 ** 2;\nconst b = 1..toString();\nconst c = 5 .toFixed(1);\nconst d = 1.5 .toFixed(0);\n"
+    "export default [a, b, c, d];",
+]
+
+
+def test_minified_code_behaves_like_the_original(tmp_path):
+    import json
+    import shutil
+    import subprocess
+
+    import pytest
+    if shutil.which("node") is None:
+        pytest.skip("node not installed")
+    lines = ["const out = [];"]
+    for i, src in enumerate(MINIFY_CASES):
+        for kind, text in (("o", src), ("m", _build.minify_js(src))):
+            (tmp_path / f"{kind}{i}.mjs").write_text(text)
+        lines.append(f"out.push([(await import('./o{i}.mjs')).default, "
+                     f"await import('./m{i}.mjs').then((m) => m.default, (e) => 'error: ' + e)]);")
+    lines.append("console.log(JSON.stringify(out));")
+    (tmp_path / "run.mjs").write_text("\n".join(lines))
+    res = subprocess.run(["node", str(tmp_path / "run.mjs")], capture_output=True, text=True, timeout=60)
+    assert res.returncode == 0, res.stderr
+    for src, (original, minified) in zip(MINIFY_CASES, json.loads(res.stdout)):
+        assert original == minified, src
+
+
 def test_content_hash_stable():
     assert _build.content_hash("x") == _build.content_hash("x")
     assert _build.content_hash("x") != _build.content_hash("y")

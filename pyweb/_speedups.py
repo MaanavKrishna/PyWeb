@@ -53,15 +53,47 @@ def span_id() -> str:
 
 import json as _json
 
+#: Every orjson release up to this one has published advisories in its encoder with no fixed release
+#: (PYSEC-2026-4404 and PYSEC-2026-4406: writes past the end of the output buffer while encoding lists
+#: whose contents a visitor can choose, which is what server function results and live rows are). PyWeb
+#: leaves those releases unused and encodes with the standard library; a later release is used as soon
+#: as it is installed. Raise this only if a newer release turns out to be affected too.
+ORJSON_AFFECTED_UP_TO = (3, 13, 0)
+
+
+def _version_tuple(text):
+    import re
+    return tuple(int(n) for n in re.findall(r"\d+", str(text or ""))[:3])
+
+
+def orjson_usable(version) -> bool:
+    """True for an orjson version PyWeb will encode with (see :data:`ORJSON_AFFECTED_UP_TO`)."""
+    parsed = _version_tuple(version)
+    return len(parsed) == 3 and parsed > ORJSON_AFFECTED_UP_TO
+
+
 try:
-    import orjson as _orjson
+    import orjson as _orjson_installed
 except ImportError:          # the extra isn't installed: the standard library does it all
-    _orjson = None
+    _orjson_installed = None
 
 _SEP = (",", ":")
-if _orjson is not None:
-    _OPTS = _orjson.OPT_NON_STR_KEYS | _orjson.OPT_PASSTHROUGH_DATETIME | _orjson.OPT_PASSTHROUGH_DATACLASS
-    _SORTED = _OPTS | _orjson.OPT_SORT_KEYS
+_orjson = None
+if _orjson_installed is not None:
+    _OPTS = (_orjson_installed.OPT_NON_STR_KEYS | _orjson_installed.OPT_PASSTHROUGH_DATETIME
+             | _orjson_installed.OPT_PASSTHROUGH_DATACLASS)
+    _SORTED = _OPTS | _orjson_installed.OPT_SORT_KEYS
+    if orjson_usable(getattr(_orjson_installed, "__version__", "")):
+        _orjson = _orjson_installed
+
+
+def orjson_note() -> str:
+    """Why an installed orjson isn't used ("" when it is used, or isn't installed)."""
+    if _orjson_installed is None or _orjson is not None:
+        return ""
+    last = ".".join(map(str, ORJSON_AFFECTED_UP_TO))
+    return (f"orjson {getattr(_orjson_installed, '__version__', '?')} is installed but not used: releases up to "
+            f"{last} have open security advisories in their encoder; JSON is encoded by the standard library")
 
 
 def json_dumps(obj, *, sort_keys=False, default=None) -> str:
@@ -85,5 +117,5 @@ def json_bytes(obj, *, sort_keys=False, default=None) -> bytes:
 
 
 def fast_json() -> bool:
-    """True when orjson is installed and used."""
+    """True when orjson is installed and used (releases with open encoder advisories are not used)."""
     return _orjson is not None

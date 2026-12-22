@@ -2,6 +2,7 @@
 
 import io
 import re
+from pathlib import Path
 
 import pytest
 
@@ -81,3 +82,11 @@ def test_one_copy_per_file_and_only_its_own_format(site, tmp_path):
     site.respond("GET", "/__pyweb/img/640/cat.jpg", {})
     site.respond("GET", "/__pyweb/img/640/./cat.jpg", {})
     assert len([k for k in images._cache if k[0] == "cat.jpg"]) == 1
+
+
+def test_pyweb_does_not_use_imagemath():
+    # The dependency audit in CI lists Pillow's CVE-2026-137940 (a crash in ImageMath's divide and
+    # modulo) as not affecting PyWeb. That holds only while nothing in the package uses ImageMath.
+    root = Path(__file__).parent.parent / "pyweb"
+    users = [str(f.relative_to(root)) for f in root.rglob("*.py") if "ImageMath" in f.read_text(encoding="utf-8")]
+    assert users == []

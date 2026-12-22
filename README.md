@@ -140,9 +140,10 @@ browser and what stays on the server, and tells you why
 everything else is computed on the server. Database handles, imports and
 other server-only objects can't be used from browser code: that's a
 compile error with a line number, not a production incident. So is a
-page variable that looks like a secret. Anything else your handlers or
-markup read is sent to the browser, so keep secrets in environment
-variables and read them inside `@server` functions.
+page variable or module constant that looks like a secret. Anything
+else your handlers or markup read is sent to the browser, so keep
+secrets in environment variables and read them inside `@server`
+functions.
 
 ### Data, with migrations that write themselves
 

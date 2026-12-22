@@ -33,10 +33,14 @@ jobs:
       # orjson (the speed extra) has four advisories with no fixed release. PyWeb doesn't encode with
       # the affected releases (pyweb/_speedups.py, tests/test_speedups.py) and never calls orjson.loads,
       # so those four are listed here; any new advisory still fails this job.
+      # Pillow (the images extra): CVE-2026-137940 is a crash in ImageMath's divide and modulo, with no
+      # fixed release yet. PyWeb only opens, rotates and resizes images and never imports ImageMath
+      # (tests/test_images.py checks that), so it is listed too. Remove it once Pillow has a fix.
       - run: >-
           pip-audit --skip-editable --progress-spinner off
           --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404
           --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406
+          --ignore-vuln CVE-2026-137940
 
   test:
     name: unit (Python ${{ matrix.python }})

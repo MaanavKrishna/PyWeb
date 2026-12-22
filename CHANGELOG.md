@@ -80,6 +80,9 @@ browser unnoticed, and orjson is left unused until it has a fixed release.
   set up on Ubuntu 26, which `ubuntu-latest` now means); the dependency
   audit covers the speed extra and lists orjson's four open advisories;
   Dependabot updates the CodeQL action's two steps together.
+- CI: the dependency audit also lists Pillow's CVE-2026-137940 (a crash in
+  `ImageMath`, no fixed release yet). PyWeb's image resizing never uses
+  `ImageMath`, and a test keeps it that way.
 - The SQLite files committed at the repository root are gone, and the root
   is ignored for new ones.
 

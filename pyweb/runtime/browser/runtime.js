@@ -1221,7 +1221,7 @@ function round(x, nd) {
     return Math.round(x);
   }
   const m = 10 ** nd;
-  return Math.round(x * m) / m;
+  return nd < 0 ? Math.round(x * m) / m : +x.toFixed(nd);
 }
 
 function range(a, b, step) {
@@ -1282,7 +1282,7 @@ function format(v, spec) {
       const pad = w - s.length;
       if (al === "<") s = s + f.repeat(pad);
       else if (al === "^") s = f.repeat(Math.floor(pad / 2)) + s + f.repeat(Math.ceil(pad / 2));
-      else s = f.repeat(pad) + s;
+      else s = s.replace(zero ? /^[+-]?/ : /^/, (g) => g + f.repeat(pad));
     }
   }
   return s;

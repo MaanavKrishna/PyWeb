@@ -15,8 +15,11 @@ exception is raised.
 
 **Expressions:** literals (int, float, str, bool, None, list, tuple,
 dict, set), f-strings (with format specs such as `{x:.2f}`, `{n:,}`,
-`{v!r}`), arithmetic (`+ - * / // % **`, with Python's floor division
-and modulo signs), comparisons including chained ones (`0 < x < 10`),
+`{n:>8}`, `{n:08b}`, `{n:#x}`, `{x:.3e}`, `{v!r}`), `%` formatting
+(`"%5.2f" % x`, `"%-10s|%05d" % (name, n)`), arithmetic (`+ - * / // %
+**`, with Python's floor division and modulo signs), `<<` and `>>`
+(not limited to 32 bits), `| & ^` on whole numbers and on sets, `-`
+on sets, `|` on dicts, comparisons including chained ones (`0 < x < 10`),
 `==` on lists and dicts (structural), `in`/`not in`, `is None`,
 `and`/`or`/`not` with Python truthiness (empty list, dict and string are
 false), conditional expressions, indexing with negative indices,
@@ -58,7 +61,7 @@ on older Pythons).
 - `str`: `upper lower strip lstrip rstrip split splitlines join replace
   startswith endswith find rfind index count title capitalize isdigit
   isnumeric isalpha isalnum isspace isupper islower zfill ljust rjust
-  center format`
+  center format partition rpartition swapcase removeprefix removesuffix`
 - `list`: `append extend insert pop remove index count clear sort
   reverse copy`
 - `dict`: `get keys values items pop update setdefault copy clear`
@@ -75,9 +78,25 @@ Classes, `with`, `import` inside functions, generators (`yield`),
 `global` state outside the page, the walrus operator, `*args`/`**kwargs`
 parameters, slice assignment, `for`/`else` and `while`/`else`, keyword
 arguments to arbitrary JavaScript functions, integers larger than
-2**53, and any module-level name that only exists on the server
+2**53 (written out, or as a power of two literals such as `2 ** 64`),
+and any module-level name that only exists on the server
 (imports, database handles, classes). For those, call an `@server`
 function.
+
+**Formatting the browser would print differently** is refused too, so
+a page never shows something other than what Python would: the format
+types `g`, `G`, `n` and `c`, `=` alignment, `_` as a thousands
+separator, `,` together with zero padding, the `z` and space-sign options (in f-strings, `format()` and
+`"...".format()` with the text written in the source), and in `%`
+formatting `%g`, `%c`, `%(name)s` and `*` widths.
+
+**Python methods with no browser version** are a compile error where
+they are called on a value from your own code: `casefold`, `rsplit`,
+`rindex`, `expandtabs`, `isdecimal`, `isidentifier`, `istitle`,
+`isprintable`, `isascii`, `format_map`, `popitem`, `issubset`,
+`issuperset`, `isdisjoint`, `symmetric_difference` and the set
+`..._update` methods. Use the operator or a comprehension instead
+(`a ^ b`, `all(x in b for x in a)`).
 
 ## Known differences
 
@@ -87,9 +106,28 @@ function.
 - `dict` values in the browser are plain JSON objects, so keys are
   strings. Attribute access (`user.name`) and subscripting
   (`user["name"]`) both work on them.
+- For the same reason a tuple is a list in the browser: `str((1, 2))`
+  gives `[1, 2]`, and so does printing what `zip`, `enumerate`, `items`
+  or `partition` return. Unpacking and indexing work as in Python.
+- Whole numbers are exact up to 2**53. A larger literal is a compile
+  error; a larger result computed while the page runs (`n ** 3` for a
+  big `n`) loses its last digits.
+- `True == 1` and `False == 0` hold when `True` or `False` is written in
+  the comparison (`x == True`). Comparing two variables, one holding
+  `True` and the other `1`, gives `False` in the browser.
+- `round(x, n)` goes by the number itself, as Python does
+  (`round(2.675, 2)` is `2.67`), except for an exact tie such as
+  `round(0.125, 2)`, which rounds away from zero where Python rounds to
+  the even digit. `round(x)` rounds ties to even as Python does.
+- A format spec with a precision and no type on a number (`{x:.3}`)
+  gives three decimals, where Python gives three significant digits.
+  Write the type: `{x:.3f}`.
+- `float("inf")` and `float("nan")` raise `ValueError`; use `math.inf`
+  and `math.nan`.
 - `print` writes to the browser console.
-- Strings compare by UTF-16 code units, which only differs from Python
-  for characters outside the Basic Multilingual Plane.
+- Strings are UTF-16 in the browser: a character outside the Basic
+  Multilingual Plane (most emoji) counts as two in `len()`, indexing
+  and slicing, and strings compare by UTF-16 code units.
 
 ## Seeing the output
 

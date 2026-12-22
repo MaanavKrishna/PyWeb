@@ -117,7 +117,7 @@ and makes Python the source language for all of it:
   Events where WebSockets are blocked), and Redis carries changes between
   processes.
 - **What ships is small.** The shared runtime is about 15 KB gzipped and
-  cached; a typical page adds well under 1 KB. Forms (about 3 KB) and
+  cached; a typical page adds 1 to 2 KB. Forms (about 3 KB) and
   live updates (about 2 KB) load only on pages that use them, and pages
   without interactivity ship no JavaScript at all.
 - **Boundaries are explicit and checked.** Code that can't run in a

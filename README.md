@@ -4,10 +4,11 @@
 
 **Full-stack web apps in one Python file.**
 
-Server-rendered pages, a reactive UI compiled from Python, typed calls to
-your server, Models with migrations, forms, accounts and teams, live
-updates, background jobs, a UI kit with motion, installable and desktop
-apps, and one-command deploys, with no JavaScript toolchain.
+A compiler reads your `.pyweb` file and splits it. The page renders on
+the server, your event handlers become a small JavaScript module, and
+functions marked `@server` become typed endpoints the browser calls for
+you. No JavaScript toolchain, no required dependencies, and a runtime of
+about 15 KB (gzip).
 
 [![CI](https://github.com/MaanavKrishna/PyWeb/actions/workflows/ci.yml/badge.svg)](https://github.com/MaanavKrishna/PyWeb/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/pyweb-stack)](https://pypi.org/project/pyweb-stack/)
@@ -15,9 +16,11 @@ apps, and one-command deploys, with no JavaScript toolchain.
 [![Docs](https://img.shields.io/badge/docs-maanavkrishna.github.io%2FPyWeb-0d9488)](https://maanavkrishna.github.io/PyWeb/)
 ![License](https://img.shields.io/badge/license-MIT-lightgrey)
 
-**[Documentation](https://maanavkrishna.github.io/PyWeb/)** ·
 **[Try it in your browser](https://maanavkrishna.github.io/PyWeb/playground.html)** ·
+**[Documentation](https://maanavkrishna.github.io/PyWeb/)** ·
+**[What you get](#what-you-get)** ·
 **[Examples](#examples)** ·
+**[Is it for you?](#is-it-for-you)** ·
 **[Changelog](CHANGELOG.md)**
 
 <br>
@@ -135,8 +138,12 @@ You write one file. The compiler decides, line by line, what runs in the
 browser and what stays on the server, and tells you why
 (`pyweb inspect`). Variables your handlers change become reactive state;
 everything else is computed on the server. Database handles, imports and
-secrets can't leak into browser code: that's a compile error with a line
-number, not a production incident.
+other server-only objects can't be used from browser code: that's a
+compile error with a line number, not a production incident. So is a
+page variable or module constant that looks like a secret. Anything
+else your handlers or markup read is sent to the browser, so keep
+secrets in environment variables and read them inside `@server`
+functions.
 
 ### Data, with migrations that write themselves
 
@@ -341,22 +348,24 @@ steps back through every change and what caused it, and
 
 - **Every page is server-rendered**: complete HTML on first paint, then
   hydrated in place. Pages without interactivity ship no JavaScript.
-- **Small**: a typical interactive page is under 1 KB of code plus a
-  ~15 KB (gzip) runtime that's cached across pages. Forms and live
-  updates add a few KB, only on pages that use them.
+- **Small**: an interactive page is usually 1 to 2 KB of code (gzip; 14
+  of the 17 in the examples are under 2 KB) plus a ~15 KB (gzip) runtime
+  that's cached across pages. Forms and live updates add a few KB, only
+  on pages that use them.
 - **Its own server**: `pyweb serve` handles HTTP/1.1 keep-alive and
   WebSockets on one asyncio loop per process, with `--workers N`
   processes. Sessions are signed cookies, so servers stay stateless
   behind any load balancer. uvicorn and other ASGI servers work too.
-- **Fast**: about 3,000 requests per second per process for a typical
-  page, and each core used on free-threaded Python 3.15t.
+- **Fast**: about 3,000 requests per second per process for the todo
+  example on a 4-core machine, and each core used on free-threaded
+  Python 3.15t. `python -m pyweb.bench --system` measures yours.
   [Performance →](docs/29-performance.md)
 - **Secure by design**: escaped output, a hashed Content Security Policy
   with Trusted Types, CSRF and origin checks, row policies and tenant
   isolation, encrypted fields, rate limits per function, an SSRF-safe
   `fetch`, secret scanning and `pyweb check --production` before you
-  deploy. Every threat is listed with its mitigation and its test in the
-  [threat model](THREAT_MODEL.md).
+  deploy. The [threat model](THREAT_MODEL.md) lists each threat it
+  covers with its mitigation and a test.
 
 ## See it
 

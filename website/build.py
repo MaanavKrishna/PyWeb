@@ -815,10 +815,11 @@ def landing(bench, demo_gz):
          "<code>@app.job</code> and <code>@app.cron</code>, stored in your database, retried with backoff, and queued "
          "in the request's transaction, so a rollback queues nothing."),
         ("shield", "both", "Security by design",
-         "Secrets and database handles can't reach browser code: it's a compile error. Trusted Types, encrypted "
+         "Database handles and other server-only objects can't be used from browser code: it's a compile error. "
+         "Trusted Types, encrypted "
          "fields, rate limits per function, an SSRF-safe <code>fetch</code>, signed webhooks and secret scanning; "
          "a <a href=\"https://github.com/MaanavKrishna/PyWeb/blob/main/THREAT_MODEL.md\">threat model</a> lists "
-         "every threat with its test."),
+         "each threat it covers with its mitigation and a test."),
         ("edit", "both", "A dev loop that keeps up",
          "Save and the open page changes in place, every component keeping its state. Alt-click any element to "
          "open its line in your editor; Fix with AI on error pages, a timeline to step back through every change, "
